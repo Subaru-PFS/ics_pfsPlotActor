@@ -224,11 +224,11 @@ class ConvergenceMapHist(pfiUtils.ConvergencePlot):
     def targetsText(self, finalData):
         """What the design asked for, and what target validation refused of it.
 
-        Counted over the cobras fps commanded: an uncommanded one is broken, and the design
-        assigns it whatever it likes without that meaning anything. Engineering fibers hold no
-        target and are left out. Only science, sky and flux standards are validated, so they
-        alone are the denominator; a config that recorded no verdict says so instead, whether it
-        wrote NOT_SET or, being older than the column, nothing at all.
+        Counted over the cobras fps commanded: the design assigns an uncommanded one whatever
+        it likes without that meaning anything. Engineering fibers hold no target and are left
+        out. Only science, sky and flux standards are validated, so they alone are the denominator;
+        a config that recorded no verdict says so instead, whether it wrote NOT_SET or, being
+        older than the column, nothing at all.
         """
         working = finalData[finalData.cobraCommand != CobraCommand.NOT_COMMANDED]
         counts = [f'{int((working.targetType == targetType).sum())} {targetType.name}'
@@ -296,19 +296,26 @@ class ConvergenceMapHist(pfiUtils.ConvergencePlot):
     def convergenceStats(self, finalData):
         """Convergence bookkeeping for the shown iteration, by cobra role.
 
-        converging, toDot and broken come from cobra_command (CONVERGE / BLACK_DOT /
-        NOT_COMMANDED), so they partition the cobras and report what fps decided for this
-        visit rather than the calibration the client running this happens to have. A legacy
-        config carries no cobra_command; there the roles come from target type and the broken
-        count from COBRA_OK_MASK, which is the running client's rather than the visit's, so
-        they no longer add to the cobras there are. notConverged is read from fiber_status;
+        converging, toDot, broken and maskedOut follow cobra_command (CONVERGE / BLACK_DOT /
+        NOT_COMMANDED), so they report what fps decided for this visit rather than the
+        calibration the client running this happens to have; a homed cobra (HOME) is in none
+        of them. An uncommanded cobra is broken when its fiber_status says the cobra or its
+        fiber cannot be used (BROKENCOBRA, BROKENFIBER, BLOCKED), and masked out otherwise. A
+        legacy config carries no cobra_command; there the roles come from target type, the
+        broken count from COBRA_OK_MASK, which is the running client's rather than the
+        visit's, and maskedOut is 0, so they no longer add to the cobras there are.
+        notConverged is read from fiber_status;
         hidden counts the dot cobras with no measured final position (undetected behind the
         dot).
         """
         if self.commandsRecorded(finalData):
             rows = finalData
             converging = rows.cobraCommand == CobraCommand.CONVERGE
-            broken = int((rows.cobraCommand == CobraCommand.NOT_COMMANDED).sum())
+            uncommanded = rows.cobraCommand == CobraCommand.NOT_COMMANDED
+            unusable = rows.fiberStatus.isin([FiberStatus.BROKENCOBRA, FiberStatus.BROKENFIBER,
+                                              FiberStatus.BLOCKED])
+            broken = int((uncommanded & unusable).sum())
+            maskedOut = int(uncommanded.sum()) - broken
         else:
             rows = finalData.loc[self.goodIdx]
             # a black dot target is not a science target: counting it as both put the roles
@@ -317,6 +324,7 @@ class ConvergenceMapHist(pfiUtils.ConvergencePlot):
                           & (rows.targetType != TargetType.BLACKSPOT)
                           & (rows.fiberStatus != FiberStatus.MASKED))
             broken = len(self.badIdx)
+            maskedOut = 0
 
         # the same cobras the map stars, so the count beside it cannot say otherwise.
         toDot = self.dotCobras(finalData)
@@ -325,7 +333,8 @@ class ConvergenceMapHist(pfiUtils.ConvergencePlot):
                 'notConverged': int((rows.fiberStatus[converging] == FiberStatus.NOTCONVERGED).sum()),
                 'toDot': len(toDot),
                 'hidden': int(toDot.notDetected.sum()),
-                'broken': broken}
+                'broken': broken,
+                'maskedOut': maskedOut}
 
     def spreadText(self, dist, percentiles):
         """Median and the requested percentiles of the distance to target.
@@ -342,8 +351,9 @@ class ConvergenceMapHist(pfiUtils.ConvergencePlot):
     def statsText(self, stats, threshold):
         """The cobras that fell short, each over the total of the role it belongs to.
 
-        Converging, black dot and broken partition the cobras, so the two denominators and
-        BROKENCOBRA sum to the cobra count. ``threshold`` is in microns, or None where the visit
+        On a convergence, converging, black dot, broken and masked out partition the cobras,
+        so the two denominators, BROKENCOBRA and MASKED_OUT sum to the cobra count; MASKED_OUT
+        is shown only when a usable cobra was left out. ``threshold`` is in microns, or None where the visit
         recorded none and the usual one is assumed and marked as such. NOTCONVERGED is the fiber
         status, so it counts the cobras that ended further than that from their target. HIDDEN
         counts the dot cobras fps recorded no final position for, having lost sight of them
@@ -361,7 +371,9 @@ class ConvergenceMapHist(pfiUtils.ConvergencePlot):
         return (f'NOTCONVERGED(>{limit:.0f}µm{"?" if assumed else ""}): '
                 f'{over(stats["notConverged"], stats["converging"])}   '
                 f'HIDDEN: {over(stats["hidden"], stats["toDot"])}   '
-                f'BROKENCOBRA: {self.boldText(str(stats["broken"]))}')
+                f'BROKENCOBRA: {self.boldText(str(stats["broken"]))}'
+                + (f'   MASKED_OUT: {self.boldText(str(stats["maskedOut"]))}'
+                   if stats['maskedOut'] else ''))
 
     def distanceHeading(self):
         """What the design asked for, then the quantity name, then how the run came out.
